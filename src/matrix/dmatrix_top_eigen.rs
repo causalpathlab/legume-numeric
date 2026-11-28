@@ -22,7 +22,7 @@ const LOWER_MARGIN: f64 = 0.05;
 const MIN_ROWS_PER_TASK: usize = 64;
 
 /// The scalar the solver works in.
-trait EigScalar: nalgebra::RealField + Float + Copy + Send + Sync {}
+pub(crate) trait EigScalar: nalgebra::RealField + Float + Copy + Send + Sync {}
 impl<T: nalgebra::RealField + Float + Copy + Send + Sync> EigScalar for T {}
 
 fn to_f64<T: EigScalar>(x: T) -> f64 {
@@ -34,7 +34,7 @@ fn from_f64<T: EigScalar>(x: f64) -> T {
 }
 
 /// What the solver needs of the symmetric matrix `A`.
-trait SymOp<T: EigScalar> {
+pub(crate) trait SymOp<T: EigScalar> {
     fn dim(&self) -> usize;
     /// `A · X`.
     fn apply(&self, x: &DMatrix<T>) -> anyhow::Result<DMatrix<T>>;
@@ -240,7 +240,7 @@ fn leading<T: EigScalar>(
 }
 
 /// The top `rank` pairs of `op`.
-fn top_eigen_op<T: EigScalar, D: SymOp<T>>(
+pub(crate) fn top_eigen_op<T: EigScalar, D: SymOp<T>>(
     op: &D,
     rank: usize,
     args: &TopEigenArgs,

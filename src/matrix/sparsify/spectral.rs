@@ -27,6 +27,7 @@
 //! 0), so adding, removing and reweighting edges are all ranked from one
 //! eigendecomposition of each graph.
 
+use super::common::{gap, ErrorGradient};
 use nalgebra::{DMatrix, DVector, SymmetricEigen};
 
 /// An edge `(a, b, w)` on a piece's local node ids.
@@ -131,16 +132,22 @@ impl Gradient {
             x: sparse.weighted_vectors(f64::recip).transpose(),
         }
     }
+}
 
-    /// `∂Φ/∂w̃` on `edge`: negative where more weight on it lowers Φ.
-    pub fn at(&self, edge: &Edge) -> f64 {
-        let gap = |m: &DMatrix<f64>| -> f64 {
-            m.column(edge.0)
-                .iter()
-                .zip(m.column(edge.1).iter())
-                .map(|(p, q)| (p - q).powi(2))
-                .sum()
-        };
-        2.0 * gap(&self.u) - 0.5 * gap(&self.x)
+/// Node `i`'s column of a table stored transposed (a node per column).
+fn node(m: &DMatrix<f64>, i: usize) -> &[f64] {
+    let k = m.nrows();
+    &m.as_slice()[i * k..(i + 1) * k]
+}
+
+impl ErrorGradient for Gradient {
+    fn error(&self) -> f64 {
+        self.phi
+    }
+
+    fn at(&self, edge: &Edge) -> f64 {
+        let (a, b) = (edge.0, edge.1);
+        2.0 * gap(node(&self.u, a), node(&self.u, b))
+            - 0.5 * gap(node(&self.x, a), node(&self.x, b))
     }
 }

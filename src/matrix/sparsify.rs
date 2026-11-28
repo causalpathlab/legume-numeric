@@ -20,13 +20,28 @@
 //! On three-block graphs kept to 15–25% of their edges, Φ came out 3.5–4.3
 //! times lower than effective-resistance sampling's where sampling gave a
 //! connected graph at all; at 600 nodes and more none of 10 draws did.
+//!
+//! For larger graphs, [`dse_sparsify_slow_modes`] minimises Φ_k, the error
+//! from the full graph's `k` slowest modes only ([`slow_search`]), with
+//! sparse solves and no decomposition of the sparse graph. On a 45-node
+//! three-block graph kept to a quarter of its edges it reached Φ 0.71
+//! (exact DSE 0.55, effective-resistance sampling 2.2); on clustered 10-D
+//! kNN graphs (k = 15) kept to a quarter, 25 s at 20 000 nodes and 65 s
+//! at 100 000, its solves converging in under 100 iterations.
 
+mod common;
+mod operators;
 mod search;
+mod slow_search;
 mod spectral;
+
+use crate::matrix::traits::TopEigenArgs;
+pub use operators::CgArgs;
 
 use crate::matrix::graph::num_connected_components;
 use crate::matrix::layout::graph_prep::{split, Piece, PreparedGraph};
 use anyhow::{ensure, Result};
+use common::PieceResult;
 use nalgebra::SymmetricEigen;
 use spectral::{laplacian, phi, Edge, Spectrum};
 
@@ -75,13 +90,98 @@ impl DseArgs {
     }
 }
 
+/// How [`dse_sparsify_slow_modes`] searches.
+#[derive(Clone, Debug)]
+pub struct SlowModeArgs {
+    /// Edges to keep in all; at least a spanning tree's, `n − pieces`.
+    pub keep_edges: usize,
+    /// The full graph's slowest modes Φ_k is taken over (per piece, at most
+    /// its nodes − 1). Each step solves `2k` sparse systems.
+    pub slow_modes: usize,
+    /// The share of the edges past the spanning tree seeded by slow-mode
+    /// resistance; the rest are added by the gradient.
+    pub seed_fraction: f64,
+    /// Batches the edges past the seed are added in.
+    pub add_rounds: usize,
+    /// Scale the weights so their total is the full graph's before the fit.
+    pub match_total_weight: bool,
+    /// Rounds of batched edge exchanges.
+    pub exchange_rounds: usize,
+    /// Kept edges exchanged per round, as a fraction.
+    pub exchange_fraction: f64,
+    /// Steps of the weight fit.
+    pub fit_steps: usize,
+    /// The weight fit's step on log-weights.
+    pub fit_rate: f64,
+    /// The sparse solves' stopping rule.
+    pub cg: CgArgs,
+    /// How the full graph's slowest modes are found (as the top of
+    /// `cI − L`, where they sit close together: more cycles than a top
+    /// eigen solve usually needs).
+    pub eigen: TopEigenArgs,
+}
+
+impl SlowModeArgs {
+    /// Keep `keep_edges` over the 32 slowest modes, searching as the
+    /// defaults say.
+    #[must_use]
+    pub fn keeping(keep_edges: usize) -> Self {
+        Self {
+            keep_edges,
+            slow_modes: 32,
+            seed_fraction: 0.25,
+            add_rounds: 8,
+            match_total_weight: true,
+            exchange_rounds: 4,
+            exchange_fraction: 0.05,
+            fit_steps: 20,
+            fit_rate: 0.1,
+            cg: CgArgs {
+                tol: 1e-6,
+                max_iters: 2000,
+            },
+            eigen: TopEigenArgs {
+                max_iters: 1000,
+                ..TopEigenArgs::default()
+            },
+        }
+    }
+
+    /// Refuse settings the search cannot honour.
+    fn check(&self) -> Result<()> {
+        ensure!(self.slow_modes >= 1, "slow_modes must be at least 1");
+        ensure!(
+            (0.0..=1.0).contains(&self.seed_fraction),
+            "seed_fraction {} is not in [0, 1]",
+            self.seed_fraction
+        );
+        ensure!(
+            self.exchange_fraction > 0.0 && self.exchange_fraction <= 1.0,
+            "exchange_fraction {} is not in (0, 1]",
+            self.exchange_fraction
+        );
+        ensure!(
+            self.fit_rate > 0.0,
+            "fit_rate {} is not positive",
+            self.fit_rate
+        );
+        Ok(())
+    }
+}
+
 /// A sparse subgraph and how far its diffusion is from the full graph's.
 #[derive(Clone, Debug)]
 pub struct Sparsified {
     /// The kept edges `(i, j, w̃)`, `i < j`, with their new weights.
     pub edges: Vec<(usize, usize, f32)>,
-    /// Φ, summed over the connected pieces.
+    /// The error minimised, summed over the connected pieces: Φ for
+    /// [`dse_sparsify`], Φ_k (the `k` slowest modes only, so not comparable
+    /// with Φ) for [`dse_sparsify_slow_modes`].
     pub diffusion_error: f64,
+    /// Whether every solve converged ([`dse_sparsify_slow_modes`]'s sparse
+    /// solves and slow modes; always for [`dse_sparsify`]). When not, the
+    /// error and the search's choices rest on approximate solves.
+    pub converged: bool,
 }
 
 /// The `n`-node graph `edges` (`(i, j, w)`) made clean as the graph layouts
@@ -127,30 +227,75 @@ fn ensure_small(nodes: usize, max_nodes: usize) -> Result<()> {
 /// within the budget is returned whole, unchecked; otherwise a piece that
 /// has to be searched and is past `args.max_nodes` is refused.
 pub fn dse_sparsify(n: usize, edges: &[(usize, usize, f32)], args: &DseArgs) -> Result<Sparsified> {
+    by_piece(
+        n,
+        edges,
+        args.keep_edges,
+        args.max_nodes,
+        |piece, local, keep| Ok(search::Piece::new(piece.nodes.len(), local, args).sparsify(keep)),
+    )
+}
+
+/// [`dse_sparsify`] for graphs too large for its O(n³) steps, such as a
+/// cell kNN graph: Φ_k, the trajectory error from the full graph's `k`
+/// slowest modes (Φ itself at `k = n − 1`), minimised with sparse solves
+/// only ([`slow_search`]). `diffusion_error` is Φ_k, summed over pieces.
+pub fn dse_sparsify_slow_modes(
+    n: usize,
+    edges: &[(usize, usize, f32)],
+    args: &SlowModeArgs,
+) -> Result<Sparsified> {
+    args.check()?;
+    by_piece(
+        n,
+        edges,
+        args.keep_edges,
+        usize::MAX,
+        |piece, local, keep| {
+            slow_search::SlowPiece::new(piece.nodes.len(), local, args).map(|p| p.sparsify(keep))
+        },
+    )
+}
+
+/// Sparsify the `n`-node graph `edges` to `keep_edges`, piece by piece:
+/// `search(piece, its edges, its budget)` sparsifies each piece with more
+/// edges than its budget; a piece within its budget is kept whole. A piece
+/// to search past `max_nodes` is refused before any is searched; a search
+/// may still refuse its piece on its own (the slow modes of a piece nearly
+/// in two), after the pieces before it.
+fn by_piece(
+    n: usize,
+    edges: &[(usize, usize, f32)],
+    keep_edges: usize,
+    max_nodes: usize,
+    search: impl Fn(&Piece, &[Edge], usize) -> Result<PieceResult>,
+) -> Result<Sparsified> {
     let graph = prepared(n, edges)?;
-    if graph.edges().len() <= args.keep_edges {
+    if graph.edges().len() <= keep_edges {
         return Ok(Sparsified {
             edges: graph.edges().to_vec(),
             diffusion_error: 0.0,
+            converged: true,
         });
     }
     let pieces = split(&graph);
     let tree_edges = n - pieces.len();
     ensure!(
-        args.keep_edges >= tree_edges,
-        "keeping {} edges cannot connect {n} nodes in {} pieces: at least {tree_edges} are needed",
-        args.keep_edges,
+        keep_edges >= tree_edges,
+        "keeping {keep_edges} edges cannot connect {n} nodes in {} pieces: at least {tree_edges} \
+         are needed",
         pieces.len()
     );
-    let keeps = piece_budgets(&pieces, args.keep_edges - tree_edges);
+    let keeps = piece_budgets(&pieces, keep_edges - tree_edges);
     for (piece, &keep) in pieces.iter().zip(&keeps) {
         if keep < piece.graph.edges().len() {
-            ensure_small(piece.nodes.len(), args.max_nodes)?;
+            ensure_small(piece.nodes.len(), max_nodes)?;
         }
     }
     let mut out = Sparsified {
-        edges: Vec::with_capacity(args.keep_edges),
+        edges: Vec::with_capacity(keep_edges),
         diffusion_error: 0.0,
+        converged: true,
     };
     for (piece, &keep) in pieces.iter().zip(&keeps) {
         let at = |a: usize, b: usize| (piece.nodes[a], piece.nodes[b]);
@@ -163,15 +308,19 @@ pub fn dse_sparsify(n: usize, edges: &[(usize, usize, f32)], args: &DseArgs) -> 
             continue;
         }
         let local = edges_f64(piece);
-        let (weights, error) = search::Piece::new(piece.nodes.len(), &local, args).sparsify(keep);
-        out.diffusion_error += error;
-        out.edges
-            .extend(local.iter().zip(&weights).filter(|(_, &w)| w > 0.0).map(
-                |(&(a, b, _), &w)| {
+        let found = search(piece, &local, keep)?;
+        out.diffusion_error += found.error;
+        out.converged &= found.converged;
+        out.edges.extend(
+            local
+                .iter()
+                .zip(&found.weights)
+                .filter(|(_, &w)| w > 0.0)
+                .map(|(&(a, b, _), &w)| {
                     let (i, j) = at(a, b);
                     (i, j, w as f32)
-                },
-            ));
+                }),
+        );
     }
     out.edges.sort_by_key(|&(i, j, _)| (i, j));
     Ok(out)

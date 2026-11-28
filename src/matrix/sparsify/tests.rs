@@ -1,3 +1,4 @@
+use super::common::ErrorGradient;
 use super::*;
 use crate::matrix::graph::is_connected;
 use rand::rngs::StdRng;
@@ -239,4 +240,115 @@ fn a_bottleneck_lowers_the_normalized_algebraic_connectivity() {
     );
     let (n, edges) = blocks(10, 0.9, 0.9, 6);
     assert!(normalized_algebraic_connectivity(n, &edges, 10).is_err());
+}
+
+#[test]
+fn over_every_mode_phi_k_and_its_gradient_are_the_exact_ones() {
+    let (n, edges) = blocks(5, 0.9, 0.15, 9);
+    let local = as_f64(&edges);
+    // Every other edge plus the path, reweighted.
+    let w: Vec<f64> = local
+        .iter()
+        .enumerate()
+        .map(|(k, &(a, b, w))| {
+            if k % 2 == 0 || b == a + 1 {
+                1.3 * w
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut args = SlowModeArgs::keeping(0);
+    args.slow_modes = n - 1;
+    args.cg.tol = 1e-12;
+    let piece = slow_search::SlowPiece::new(n, &local, &args).unwrap();
+    let slow = piece.gradient(&w, None);
+    let sparse: Vec<Edge> = local
+        .iter()
+        .zip(&w)
+        .filter(|(_, &x)| x > 0.0)
+        .map(|(&(a, b, _), &x)| (a, b, x))
+        .collect();
+    let exact = spectral::Gradient::new(&Spectrum::of(n, &local), &Spectrum::of(n, &sparse));
+    assert!(
+        (slow.phi - exact.phi).abs() < 1e-6 * exact.phi,
+        "Φ_k {} vs Φ {}",
+        slow.phi,
+        exact.phi
+    );
+    for e in &local {
+        let (s, x) = (slow.at(e), exact.at(e));
+        assert!(
+            (s - x).abs() < 1e-5 * x.abs().max(1e-3),
+            "{e:?}: {s} vs {x}"
+        );
+    }
+}
+
+#[test]
+fn slow_mode_dse_keeps_diffusion_near_exact_dse_and_below_resistance_sampling() {
+    let full = blocks(15, 0.6, 0.03, 3);
+    let keep = full.1.len() / 4;
+    let mut args = SlowModeArgs::keeping(keep);
+    args.slow_modes = 10;
+    let slow = dse_sparsify_slow_modes(full.0, &full.1, &args).unwrap();
+    assert_eq!(slow.edges.len(), keep);
+    assert!(is_connected(
+        full.0,
+        slow.edges.iter().map(|&(i, j, _)| (i, j))
+    ));
+    let slow_error = error(&full, &slow.edges);
+    let exact = dse_sparsify(full.0, &full.1, &DseArgs::keeping(keep)).unwrap();
+    let sampled: Vec<f64> = (0..20)
+        .map(|seed| error(&full, &resistance_sample(&full, keep, seed)))
+        .filter(|e| e.is_finite())
+        .collect();
+    let mean = sampled.iter().sum::<f64>() / sampled.len() as f64;
+    assert!(
+        slow_error < mean,
+        "slow-mode Φ {slow_error} vs sampling {mean}"
+    );
+    // 0.71 against 0.55 when written; sampling 2.2.
+    assert!(
+        slow_error < 1.5 * exact.diffusion_error,
+        "{slow_error} vs {}",
+        exact.diffusion_error
+    );
+}
+
+#[test]
+fn slow_mode_settings_it_cannot_honour_are_refused() {
+    let (n, edges) = blocks(5, 0.9, 0.15, 10);
+    for change in [
+        |a: &mut SlowModeArgs| a.slow_modes = 0,
+        |a: &mut SlowModeArgs| a.seed_fraction = 1.5,
+        |a: &mut SlowModeArgs| a.exchange_fraction = 0.0,
+        |a: &mut SlowModeArgs| a.fit_rate = 0.0,
+    ] {
+        let mut args = SlowModeArgs::keeping(edges.len() / 2);
+        change(&mut args);
+        assert!(dse_sparsify_slow_modes(n, &edges, &args).is_err());
+    }
+    let out = dse_sparsify_slow_modes(n, &edges, &SlowModeArgs::keeping(edges.len() / 2)).unwrap();
+    assert!(out.converged);
+    assert_eq!(out.edges.len(), edges.len() / 2);
+}
+
+#[test]
+fn an_oversized_piece_is_refused_before_any_piece_is_searched() {
+    // A small dense piece first (searched if reached), then a dense piece
+    // past the cap.
+    let (m, small) = blocks(2, 1.0, 1.0, 12);
+    let (big_n, big) = blocks(4, 1.0, 1.0, 13);
+    let edges: Vec<(usize, usize, f32)> = small
+        .iter()
+        .copied()
+        .chain(big.iter().map(|&(i, j, w)| (i + m, j + m, w)))
+        .collect();
+    let mut args = DseArgs::keeping(edges.len() / 2);
+    args.max_nodes = m;
+    let err = dse_sparsify(m + big_n, &edges, &args)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(&format!("{big_n} nodes")), "{err}");
 }

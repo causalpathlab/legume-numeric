@@ -59,18 +59,36 @@ pub fn umap_layout_2d_of_columns(table_kn: &Mat, args: &UmapLayoutArgs) -> anyho
     Ok(fit_from_pca(rows, &edges, args))
 }
 
-/// UMAP of cells and features that share one space: `cells_kn`
-/// (`dims × cells`) and `features_kn` (`dims × features`, e.g. a
-/// co-embedding) become the points of one graph. It is the fuzzy kNN graph
-/// over all of them, plus each feature's `args.knn` nearest cells, so no
-/// feature is tied only to other features and left on an island beside its
-/// cells. One SGD from a joint PCA(2) start. Returns (`cells × 2`,
-/// `features × 2`).
+/// UMAP of cells and features that share one space, every one of them a
+/// point of their joint graph ([`joint_graph_of_columns`]), by one SGD
+/// from a joint PCA(2) start. Returns (`cells × 2`, `features × 2`).
 pub fn joint_umap_layout_2d_of_columns(
     cells_kn: &Mat,
     features_kn: &Mat,
     args: &UmapLayoutArgs,
 ) -> anyhow::Result<(Mat, Mat)> {
+    let n = cells_kn.ncols();
+    let (joint_kn, edges) =
+        joint_graph_of_columns(cells_kn, features_kn, args.knn, args.block_size)?;
+    let coords = fit_from_pca(joint_kn.transpose(), &edges, args);
+    Ok((
+        coords.rows(0, n).into_owned(),
+        coords.rows(n, joint_kn.ncols() - n).into_owned(),
+    ))
+}
+
+/// Cells and features that share one space as one graph: `cells_kn`
+/// (`dims × cells`) and `features_kn` (`dims × features`, e.g. a
+/// co-embedding) side by side as the columns of one table (cells first),
+/// and the fuzzy kNN graph over all of them plus each feature's `knn`
+/// nearest cells, so no feature is tied only to other features and left on
+/// an island beside its cells. Returns the table and the graph.
+pub fn joint_graph_of_columns(
+    cells_kn: &Mat,
+    features_kn: &Mat,
+    knn: usize,
+    block_size: usize,
+) -> anyhow::Result<(Mat, Edges)> {
     let (h, n, d) = (cells_kn.nrows(), cells_kn.ncols(), features_kn.ncols());
     anyhow::ensure!(n > 0, "no cells to lay the features out among");
     anyhow::ensure!(
@@ -78,23 +96,17 @@ pub fn joint_umap_layout_2d_of_columns(
         "features have {} dims but cells {h}: not one shared space",
         features_kn.nrows()
     );
-    // Every point as a row: cells, then features.
-    let mut rows = Mat::zeros(n + d, h);
-    rows.rows_mut(0, n).tr_copy_from(cells_kn);
-    rows.rows_mut(n, d).tr_copy_from(features_kn);
-
-    let mut edges = fuzzy_graph_of_rows(&rows, args.knn, args.block_size)?;
-    edges.extend(feature_to_cell_edges(cells_kn, features_kn, args.knn)?);
+    let mut joint_kn = Mat::zeros(h, n + d);
+    joint_kn.columns_mut(0, n).copy_from(cells_kn);
+    joint_kn.columns_mut(n, d).copy_from(features_kn);
+    let mut edges = fuzzy_graph_of_rows(&joint_kn.transpose(), knn, block_size)?;
+    edges.extend(feature_to_cell_edges(cells_kn, features_kn, knn)?);
     let edges = fuzzy_union(edges);
     info!(
         "Joint graph: {n} cells + {d} features, {} edges",
         edges.len()
     );
-    let coords = fit_from_pca(rows, &edges, args);
-    Ok((
-        coords.rows(0, n).into_owned(),
-        coords.rows(n, d).into_owned(),
-    ))
+    Ok((joint_kn, edges))
 }
 
 /// The SGD of the points `rows` (`n × dims`, consumed) on `edges`, from
@@ -240,6 +252,41 @@ mod tests {
             assert!(
                 d < 2.0 * r,
                 "feature {f} is {d:.2} from the nearest cell; radius {r:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_joint_graph_coarsens_into_pbs_of_each_group_with_its_features() {
+        let per = 100;
+        let (cells, feats) = two_groups(per, 20);
+        let (joint, edges) = joint_graph_of_columns(&cells, &feats, 15, 128).unwrap();
+        assert_eq!(joint.shape(), (6, 2 * per + 20));
+        assert_eq!(joint.columns(2 * per, 20), feats.columns(0, 20));
+        // Every feature tied to a cell of its own group.
+        for f in 0..20 {
+            let at = 2 * per + f;
+            assert!(edges
+                .iter()
+                .any(|&(i, j, _)| j == at && i < 2 * per && i / per == f % 2));
+        }
+        let pbs = super::super::coarsened_on_graph(&joint, &edges, 20, 1);
+        assert!(pbs.n_pb() <= 20 && pbs.n_pb() > 1);
+        // No PB mixes the two groups: a feature's PB is its cells' group's.
+        let group = |c: usize| {
+            if c < 2 * per {
+                c / per
+            } else {
+                (c - 2 * per) % 2
+            }
+        };
+        for g in 0..pbs.n_pb() {
+            let members: Vec<usize> = (0..joint.ncols())
+                .filter(|&c| pbs.membership[c] == g)
+                .collect();
+            assert!(
+                members.iter().all(|&c| group(c) == group(members[0])),
+                "PB {g} mixes groups"
             );
         }
     }

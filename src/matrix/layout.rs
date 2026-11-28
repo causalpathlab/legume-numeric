@@ -66,7 +66,9 @@ mod sugiyama;
 #[cfg(feature = "tensor")]
 mod tsne;
 mod umap_columns;
-pub use coarsened::{coarsened, fuzzy_graph_of_columns, groups_covering, CoarsenArgs, Coarsened};
+pub use coarsened::{
+    coarsened, coarsened_on_graph, fuzzy_graph_of_columns, groups_covering, CoarsenArgs, Coarsened,
+};
 pub use diffusion::diffusion_map_2d_on_graph;
 pub use forceatlas2::forceatlas2_layout_2d_on_graph;
 pub use lle::lle_layout_2d_on_graph;
@@ -76,7 +78,8 @@ pub use sugiyama::sugiyama_layout_2d_on_graph;
 #[cfg(feature = "tensor")]
 pub use tsne::{tsne_layout_2d_on_graph, TSne, TsneArgs};
 pub use umap_columns::{
-    joint_umap_layout_2d_of_columns, umap_layout_2d_of_columns, UmapLayoutArgs,
+    joint_graph_of_columns, joint_umap_layout_2d_of_columns, umap_layout_2d_of_columns,
+    UmapLayoutArgs,
 };
 
 /// [`crate::matrix::umap::Umap`] SGD of the `n` nodes of the undirected

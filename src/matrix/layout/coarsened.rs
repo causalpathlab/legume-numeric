@@ -88,10 +88,29 @@ pub(super) fn fuzzy_graph_of_rows(
 /// The columns of `table_kn` (`dims × n`, one column per cell) coarsened
 /// into about `args.n_landmarks` PBs on their fuzzy kNN graph.
 pub fn coarsened(table_kn: &Mat, args: &CoarsenArgs) -> anyhow::Result<Coarsened> {
-    let n = table_kn.ncols();
     let edges = fuzzy_graph_of_columns(table_kn, args.knn, args.block_size)?;
-    let membership = coarsen(n, &edges, args.n_landmarks.clamp(1, n.max(1)), args.seed);
-    Ok(Coarsened::from_membership(table_kn, &edges, membership))
+    Ok(coarsened_on_graph(
+        table_kn,
+        &edges,
+        args.n_landmarks,
+        args.seed,
+    ))
+}
+
+/// The columns of `table_kn` (`dims × n`) coarsened into about
+/// `n_landmarks` PBs on the column graph `edges` given (heavy-edge matching,
+/// seeded by `seed`), such as a joint graph of cells and features
+/// ([`super::joint_graph_of_columns`]).
+#[must_use]
+pub fn coarsened_on_graph(
+    table_kn: &Mat,
+    edges: &[(usize, usize, f32)],
+    n_landmarks: usize,
+    seed: u64,
+) -> Coarsened {
+    let n = table_kn.ncols();
+    let membership = coarsen(n, edges, n_landmarks.clamp(1, n.max(1)), seed);
+    Coarsened::from_membership(table_kn, edges, membership)
 }
 
 /// The columns grouped by `codes` (any ids, one per column) with the long

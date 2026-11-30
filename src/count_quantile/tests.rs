@@ -689,6 +689,29 @@ fn negative_binomial_mass_at_small_counts_matches_mpmath() {
     }
 }
 
+/// Below a mean of 30 the Poisson and negative binomial walk up from 0:
+/// the walk's count is the search's on every quantile of the grid,
+/// and the exact quantile under the CDF.
+#[test]
+fn the_walk_from_zero_gives_the_searchs_counts() {
+    for mean in [0.0, 1e-3, 0.3, 2.0, 7.5, 29.9] {
+        let poisson = PoissonDistribution::new(mean).unwrap();
+        for u in quantile_grid() {
+            assert_eq!(
+                poisson.exact_quantile(u),
+                exact_quantile_search(&poisson, u),
+                "Poisson({mean}) u {u}"
+            );
+        }
+        for size in [0.05, 0.5, 2.0, 100.0] {
+            let nb = NegativeBinomialDistribution::new(mean, size).unwrap();
+            for u in quantile_grid() {
+                assert_exact_quantile(&nb, u, &format!("NB({mean}, {size})"));
+            }
+        }
+    }
+}
+
 #[cfg(feature = "matrix")]
 mod elementwise {
     use super::super::ops::ElementwiseExactCountQuantileOps;

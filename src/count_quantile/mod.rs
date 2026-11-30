@@ -49,6 +49,15 @@ pub const MAX_MEAN: f64 = (1u64 << 50) as f64;
 /// A count no search goes past: `2^53`, the last integer exact in `f64`.
 const MAX_COUNT: u64 = 1 << 53;
 
+/// A Poisson or negative binomial of mean below this draws by summing its mass up from 0,
+/// each by the ratio of the one before:
+/// a few dozen multiplies where the search's two exact CDF values cost a few hundred nanoseconds,
+/// and most simulated counts are small.
+const WALK_FROM_ZERO_BELOW_MEAN: f64 = 30.0;
+
+/// Counts walked at most before the walk hands over to the search.
+const MAX_WALK_FROM_ZERO_STEPS: u64 = 1000;
+
 /// A negative binomial whose size is this many times its mean (or more, at a mean below 1) is taken
 /// as the Poisson: its extra variance is below `1e-10` of the Poisson's,
 /// less than its CDFs resolve.
@@ -174,6 +183,32 @@ fn exact_quantile_search<D: DiscreteCountDistribution + ?Sized>(d: &D, u: f64) -
     }
 }
 
+/// `u` as the search reads it: `None` for `u ≤ 0` or NaN (the quantile 0),
+/// else clamped to [`MIN_QUANTILE`]`..=`[`MAX_QUANTILE`].
+fn quantile_as_searched(u: f64) -> Option<f64> {
+    (u > 0.0).then(|| u.clamp(MIN_QUANTILE, MAX_QUANTILE))
+}
+
+/// The least `x` with `F(x) ≥ u` by summing `P(0), P(1), …` up from `p0`,
+/// each the one before times `ratio(x) = P(x + 1) / P(x)`;
+/// `None` where `P(0)` underflows or the walk passes [`MAX_WALK_FROM_ZERO_STEPS`],
+/// for the search to take over.
+fn walk_from_zero(u: f64, p0: f64, ratio: impl Fn(u64) -> f64) -> Option<u64> {
+    if p0 <= 0.0 {
+        return None;
+    }
+    let (mut x, mut mass, mut cdf) = (0u64, p0, p0);
+    while cdf < u {
+        if x >= MAX_WALK_FROM_ZERO_STEPS {
+            return None;
+        }
+        mass *= ratio(x);
+        x += 1;
+        cdf += mass;
+    }
+    Some(x)
+}
+
 /// The least `x` in `lo..=hi` that `reaches`, given that `hi` does.
 fn bisect_exact_quantile(reaches: &impl Fn(u64) -> bool, mut lo: u64, mut hi: u64) -> u64 {
     while lo < hi {
@@ -246,6 +281,22 @@ impl DiscreteCountDistribution for PoissonDistribution {
             return 0.0;
         }
         cornish_fisher_quantile(u, self.rate, self.rate, 1.0 / self.rate.sqrt())
+    }
+
+    /// Below a rate of [`WALK_FROM_ZERO_BELOW_MEAN`],
+    /// the walk up from 0 (`P(x + 1) / P(x) = λ / (x + 1)`); above it,
+    /// or where the walk hands over, the search.
+    fn exact_quantile(&self, u: f64) -> u64 {
+        let Some(u) = quantile_as_searched(u) else {
+            return 0;
+        };
+        let rate = self.rate;
+        if rate < WALK_FROM_ZERO_BELOW_MEAN {
+            if let Some(x) = walk_from_zero(u, (-rate).exp(), |x| rate / (x + 1) as f64) {
+                return x;
+            }
+        }
+        exact_quantile_search(self, u)
     }
 }
 
@@ -374,6 +425,29 @@ impl DiscreteCountDistribution for NegativeBinomialDistribution {
         let var = m + m * m / r;
         let third_cumulant = m + 3.0 * m * m / r + 2.0 * m * m * m / (r * r);
         cornish_fisher_quantile(u, m, var, third_cumulant / var.powf(1.5))
+    }
+
+    /// Below a mean of [`WALK_FROM_ZERO_BELOW_MEAN`],
+    /// the walk up from 0 (`P(x + 1) / P(x) = (x + r) / (x + 1) · μ / (r + μ)`); above it,
+    /// or where the walk hands over, the search.
+    fn exact_quantile(&self, u: f64) -> u64 {
+        if let Some(p) = self.as_poisson_when_size_is_large() {
+            return p.exact_quantile(u);
+        }
+        let Some(u) = quantile_as_searched(u) else {
+            return 0;
+        };
+        let (r, m) = (self.size, self.mean);
+        if m < WALK_FROM_ZERO_BELOW_MEAN {
+            let q = m / (r + m);
+            let walked = walk_from_zero(u, self.probability_mass(0), |x| {
+                (x as f64 + r) / (x + 1) as f64 * q
+            });
+            if let Some(x) = walked {
+                return x;
+            }
+        }
+        exact_quantile_search(self, u)
     }
 }
 

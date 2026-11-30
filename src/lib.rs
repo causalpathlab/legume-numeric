@@ -7,6 +7,11 @@
 //! - `param` — parametric helpers (ex `matrix-param`)
 //! - `candle` — candle training helpers (ex `candle-util`; feature `candle`)
 //! - `mcmc` — MCMC engine: elliptical slice sampler, chain runner, diagnostics (feature `mcmc`)
+//! - `count_quantile` — exact quantiles (inverse CDFs) of Poisson, negative binomial and
+//!   Poisson-mixture counts, scalar and element-wise over matrices (feature `count_quantile`)
+//! - `continuous_distribution` — the standard normal and Student t (any real degrees of
+//!   freedom): CDF, survival, density, quantile and two-sided p and critical value from one
+//!   tail function (feature `continuous_distribution`)
 //!
 //! Features: `matrix` and `param` work on nalgebra `DMatrix` alone.
 //! `tensor` (default) adds candle `Tensor` support to the matrix code:
@@ -31,6 +36,17 @@ pub mod matrix;
 
 #[cfg(feature = "param")]
 pub mod param;
+
+/// Regularized incomplete gamma and beta functions and the masses they rest
+/// on, shared by the count and continuous distributions.
+#[cfg(any(feature = "count_quantile", feature = "continuous_distribution"))]
+pub(crate) mod special_functions;
+
+#[cfg(feature = "count_quantile")]
+pub mod count_quantile;
+
+#[cfg(feature = "continuous_distribution")]
+pub mod continuous_distribution;
 
 #[cfg(feature = "candle")]
 pub mod candle;

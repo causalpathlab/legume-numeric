@@ -34,6 +34,12 @@ matrix = [
     "dep:zip",
 ]
 param = ["matrix", "dep:special"]
+# exact quantiles (inverse CDFs) of count distributions: Poisson, negative
+# binomial, Poisson mixture; element-wise over matrices with `matrix`
+count_quantile = ["dep:special"]
+# the standard normal and Student t: CDF, survival, density, quantile, and the
+# two-sided p-value and critical value from one tail function
+continuous_distribution = ["dep:special"]
 # candle `Tensor` support in the matrix code: conversions, tensor IO,
 # sampling and fused ops. Off, candle is not linked at all, for crates that
 # only need matrices (`default-features = false`).
@@ -120,6 +126,8 @@ zip = { version = "9.0.4", default-features = false, features = ["aes-crypto", "
 insta = "1"
 # The covariate bins round-trip through JSON in their tests.
 serde_json = "1"
+# f16 matrices in the count_quantile tests
+half = { version = "2.7", features = ["num-traits"] }
 mimalloc = "0.1"
 
 [[test]]

@@ -11,7 +11,7 @@ env:
   RUST_BACKTRACE: 1
   # Every non-GPU feature. `cuda` / `metal` need hardware a hosted runner
   # does not have; the Makefile in legume-rs covers those at install time.
-  FEATURES: candle,mcmc
+  FEATURES: candle,mcmc,count_quantile,continuous_distribution
 
 jobs:
   # fmt and clippy are PINNED to the toolchain this crate is developed on,
@@ -79,6 +79,23 @@ jobs:
           # The MCMC engine without candle: its `Tensor` impl is gated on `tensor`.
           echo "::group::--no-default-features --features mcmc"
           cargo check --all-targets --no-default-features --features mcmc
+          echo "::endgroup::"
+          # Exact count quantiles alone (scalar, `special` only), and with
+          # each matrix backend: DMatrix (`matrix`), Array2, Tensor.
+          echo "::group::--no-default-features --features count_quantile"
+          cargo check --all-targets --no-default-features --features count_quantile
+          echo "::endgroup::"
+          echo "::group::--no-default-features --features count_quantile,matrix"
+          cargo check --all-targets --no-default-features --features count_quantile,matrix
+          echo "::endgroup::"
+          echo "::group::--no-default-features --features count_quantile,ndarray"
+          cargo check --all-targets --no-default-features --features count_quantile,ndarray
+          echo "::endgroup::"
+          echo "::group::--no-default-features --features count_quantile,tensor"
+          cargo check --all-targets --no-default-features --features count_quantile,tensor
+          echo "::endgroup::"
+          echo "::group::--no-default-features --features continuous_distribution"
+          cargo check --all-targets --no-default-features --features continuous_distribution
           echo "::endgroup::"
 
   # `rust-version` is the highest `rust-version` among resolved dependencies.

@@ -334,10 +334,16 @@ impl NegativeBinomialDistribution {
                 return refuse("its size is too small against its mean to hold p = r / (r + μ)");
             }
             // P(X > 2^53): out there the Poisson noise is nothing to the gamma it mixes over,
-            // so the gamma's tail, Q(r, 2^53 · r / μ); with a margin of 2 for that
-            let tail = regularized_incomplete_gamma_tails(size, MAX_COUNT as f64 * size / mean).1;
-            if tail > 0.5 * (1.0 - MAX_QUANTILE) {
-                return refuse("its quantiles up to 1 − 1e-12 pass 2^53");
+            // so the gamma's tail, Q(r, 2^53 · r / μ); with a margin of 2 for that.
+            // At x = 2^53 · r / μ past r + 40 √r + 50 (40 standard deviations, or e^{−50} for a
+            // small r) that tail is below 1e-20 and needs no incomplete gamma:
+            // every size and mean a simulation draws from, so building one per draw stays cheap
+            let x = MAX_COUNT as f64 * size / mean;
+            if x < size + 40.0 * size.sqrt() + 50.0 {
+                let tail = regularized_incomplete_gamma_tails(size, x).1;
+                if tail > 0.5 * (1.0 - MAX_QUANTILE) {
+                    return refuse("its quantiles up to 1 − 1e-12 pass 2^53");
+                }
             }
         }
         Ok(Self { mean, size })
